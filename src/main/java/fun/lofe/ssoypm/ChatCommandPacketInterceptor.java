@@ -23,13 +23,13 @@ SOFTWARE.
 */
 package fun.lofe.ssoypm;
 
-import com.mojang.brigadier.ParseResults;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSigningContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.ParseBox;
 import net.minecraft.network.chat.*;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandSignedPacket;
@@ -117,13 +117,13 @@ final class ChatCommandPacketInterceptor extends ChannelInboundHandlerAdapter {
         if(msg instanceof ServerboundChatCommandPacket(String command) && isMsgCommand(command)) {
             tryHandleChat(command, true, () -> {
                 if(!serverGamePacketListener.player.hasDisconnected()) {
-                    ParseResults<CommandSourceStack> parsed = this.parseCommand(command);
-                    if (this.server.enforceSecureProfile() && SignableCommand.hasSignableArguments(parsed)) {
+                    ParseBox.Result parsed = this.parseCommand(command);
+                    if (this.server.enforceSecureProfile() && parsed.signables().requiresSignature()) {
                         LOGGER.error("Received unsigned command packet from {}, but the command requires signable arguments: {}", serverGamePacketListener.player.getGameProfile().name(), command);
                         serverGamePacketListener.player.sendSystemMessage(INVALID_COMMAND_SIGNATURE);
                     }
                     else {
-                        this.server.getCommands().performCommand(parsed, command);
+                        Commands.performCommand(serverGamePacketListener.player.createCommandSourceStack(), parsed, command);
                     }
 
                     detectCommandRateSpam(command);
@@ -138,11 +138,11 @@ final class ChatCommandPacketInterceptor extends ChannelInboundHandlerAdapter {
 
             tryHandleChat(packet.command(), true, () -> {
                 if(!serverGamePacketListener.player.hasDisconnected()) {
-                    ParseResults<CommandSourceStack> command = this.parseCommand(packet.command());
+                    ParseBox.Result command = this.parseCommand(packet.command());
 
                     Map<String, PlayerChatMessage> signedArguments;
                     try {
-                        signedArguments = this.collectSignedArguments(packet, SignableCommand.of(command), unpackedLastSeen.get());
+                        signedArguments = this.collectSignedArguments(packet, command.signables(), unpackedLastSeen.get());
                     }
                     catch (SignedMessageChain.DecodeException e) {
                         this.handleMessageDecodeFailure(e);
@@ -150,8 +150,8 @@ final class ChatCommandPacketInterceptor extends ChannelInboundHandlerAdapter {
                     }
 
                     CommandSigningContext signingContext = new CommandSigningContext.SignedArguments(signedArguments);
-                    command = Commands.mapSource(command, (source) -> source.withSigningContext(signingContext, this.chatMessageChain));
-                    this.server.getCommands().performCommand(command, packet.command());
+                    CommandSourceStack executionContext = serverGamePacketListener.player.createCommandSourceStack().withSigningContext(signingContext, chatMessageChain);
+                    Commands.performCommand(executionContext, command, packet.command());
 
                     detectCommandRateSpam(packet.command());
                 }
@@ -176,9 +176,9 @@ final class ChatCommandPacketInterceptor extends ChannelInboundHandlerAdapter {
         tryHandleChat.invoke(serverGamePacketListener, message, isCommand, chatHandler, sync);
     }
 
-    private ParseResults<CommandSourceStack> parseCommand(String command) {
+    private ParseBox.Result parseCommand(String command) {
         try {
-            return (ParseResults<CommandSourceStack>) parseCommand.invoke(serverGamePacketListener, command);
+            return (ParseBox.Result) parseCommand.invoke(serverGamePacketListener, command);
         }
         catch (Exception exception) {
             throw new RuntimeException(exception);
